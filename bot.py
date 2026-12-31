@@ -141,4 +141,4 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, reply))
     logging.info("AlgerBot started...")
-    pp.run_polling()
+    app.run_polling()
