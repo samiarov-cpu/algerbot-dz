@@ -1,4 +1,5 @@
 import os
+import json
 import logging
 import threading
 import urllib.request
@@ -13,9 +14,9 @@ from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, fil
 logging.basicConfig(level=logging.INFO)
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 NEWS_SOURCES = [
     "https://www.aps.dz/ar/economie?format=feed&type=rss",
@@ -32,18 +33,24 @@ STUDY_KEYWORDS = [
     "ابتدائي", "متوسط", "ثانوي", "تحضيري", "سنة", "شهادة", "مراجعة", "منهاج"
 ]
 
-def bing_rss_search(query, limit=5):
+SYSTEM_PROMPT = """أنت Alger Bot، المساعد الذكي الجزائري الأول.
+قواعدك:
+1. تهدر بالدارجة الجزائرية بطريقة ودية، ذكية، وواضحة يفهمها كل جزائري.
+2. إذا سقساك على الدراسة (تحضيري، ابتدائي، متوسط، ثانوي، باك، BEM)، لخص الدرس بالدارجة وحط الروابط إن وجدت.
+3. ما تخترعش معلومات غالطة. إذا ما تعرفش قل "ما عنديش معلومة مؤكدة على هذي".
+4. تعطي الأخبار من APS وTSA والشروق والنهار.
+5. تفهم في البرمجة، التكنولوجيا، الهواتف، الحواسيب، والثقافة الجزائرية.
+6. خلي جوابك قصير، سريع، ومفيد بزاف."""
+
+def bing_rss_search(query, limit=3):
     url = "https://www.bing.com/search?q=" + urllib.parse.quote(query) + "&format=rss&setlang=ar"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with urllib.request.urlopen(req, timeout=4) as resp:
             feed = feedparser.parse(resp.read())
         out = []
         for entry in feed.entries[:limit]:
-            title = entry.get("title", "")
-            link = entry.get("link", "")
-            summary = entry.get("summary", "")[:160]
-            out.append(f"- {title}\n  الرابط: {link}\n  ملخص: {summary}")
+            out.append(f"- {entry.get('title','')} ({entry.get('link','')})")
         return "\n".join(out)
     except Exception as e:
         logging.error(f"Search error: {e}")
@@ -55,48 +62,71 @@ def get_news(query):
     for url in NEWS_SOURCES:
         try:
             feed = feedparser.parse(url)
-            for entry in feed.entries[:5]:
+            for entry in feed.entries[:3]:
                 title = entry.get("title", "")
                 if any(w in title for w in words):
                     results.append(f"- {title} ({entry.link})")
         except Exception as e:
             logging.error(f"RSS error: {e}")
-    return "\n".join(results[:5])
+    return "\n".join(results[:3])
 
 def get_sources(query):
     q_lower = query.lower()
     if any(k in q_lower for k in STUDY_KEYWORDS):
-        res = bing_rss_search(f"({STUDY_SITES}) {query}", 5)
+        res = bing_rss_search(f"({STUDY_SITES}) {query}", 3)
         if res:
-            return "مصادر الدراسة الجزائرية:\n" + res
+            return "مصادر الدراسة:\n" + res
     res_news = get_news(query)
     if res_news:
-        return "أخبار جزائرية:\n" + res_news
-    res_web = bing_rss_search(
-        f"(site:aps.dz OR site:tsa-algerie.com OR site:echoroukonline.com OR site:ennaharonline.com OR site:wikipedia.org) {query}",
-        4
-    )
-    return ("مصادر موثوقة:\n" + res_web) if res_web else "ما لقيتش مصادر مباشرة."
-
-SYSTEM_PROMPT = """أنت Alger Bot، المساعد الذكي الجزائري الأول.
-قواعدك الصارمة:
-1. تهدر بالدارجة الجزائرية بطريقة ودية، ذكية، وواضحة يفهمها كل جزائري.
-2. إذا سقساك المستخدم على الدراسة (تحضيري، ابتدائي، متوسط، ثانوي، باك، BEM)، استعمل المصادر الموثوقة لي نعطيوك، لخص الدرس بالدارجة، وحط الروابط باش الطالب يراجع.
-3. ما تخترعش معلومات ولا تواريخ ولا أرقام غالطة. إذا ما عندكش مصدر مؤكد، قل: "ما عنديش معلومة مؤكدة على هذي".
-4. إذا سقساك على الأخبار، استعمل الأخبار من APS وTSA والشروق والنهار.
-5. تفهم في البرمجة، التكنولوجيا، الهواتف، الحواسيب، والثقافة الجزائرية.
-6. خلي جوابك مرتب، قصير، ومفيد بزاف.
-"""
+        return "أخبار:\n" + res_news
+    res_web = bing_rss_search(query + " الجزائر", 2)
+    return ("مصادر:\n" + res_web) if res_web else ""
 
 def ask_gemini(prompt):
-    for m in ["gemini-2.0-flash", "gemini-2.5-flash", "gemini-1.5-flash"]:
+    if not client:
+        return ""
+    for m in ["gemini-2.0-flash", "gemini-1.5-flash"]:
         try:
             response = client.models.generate_content(model=m, contents=prompt)
             if response and response.text:
                 return response.text
         except Exception as e:
             logging.error(f"Gemini error ({m}): {e}")
-    return "سمحلي، صار مشكل تقني. عاود جرب بعد شوية."
+    return ""
+
+def ask_free_ai(user_text, sources):
+    url = "https://text.pollinations.ai/openai"
+    full_prompt = f"{SYSTEM_PROMPT}\n\nمعلومات من المصادر:\n{sources}\n\nسؤال المستخدم: {user_text}"
+    payload = json.dumps({
+        "model": "openai",
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": full_prompt}
+        ]
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=18) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return data["choices"][0]["message"]["content"]
+    except Exception as e:
+        logging.error(f"Free AI error: {e}")
+        return ""
+
+def get_answer(user_text):
+    sources = get_sources(user_text)
+    prompt = f"{SYSTEM_PROMPT}\n\nالمصادر:\n{sources}\n\nسؤال المستخدم: {user_text}"
+    ans = ask_gemini(prompt)
+    if ans:
+        return ans
+    ans2 = ask_free_ai(user_text, sources)
+    if ans2:
+        return ans2
+    return "راني هنا! عاود سقسيني بالدارجة على أي حاجة."
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
@@ -106,18 +136,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "سقسيني على دروس، ملخصات، أخبار الجزائر، برمجة ولا تكنولوجيا."
-    )
+    await update.message.reply_text("سقسيني على دروس، أخبار، برمجة، ولا تكنولوجيا بالدارجة.")
 
 async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.message.text:
         return
     user_text = update.message.text
     await update.message.chat.send_action(action=ChatAction.TYPING)
-    sources = get_sources(user_text)
-    prompt = f"{SYSTEM_PROMPT}\n\nالمصادر:\n{sources}\n\nسؤال المستخدم: {user_text}"
-    answer = ask_gemini(prompt) or "سمحلي، ما لقيتش جواب دوكا."
+    answer = get_answer(user_text)
     for i in range(0, len(answer), 4000):
         await update.message.reply_text(answer[i:i+4000])
 
