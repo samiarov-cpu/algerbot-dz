@@ -134,11 +134,10 @@ def run_health_server():
     port = int(os.environ.get("PORT", 10000))
     HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
 
-if __name__ == "__main__":
-    threading.Thread(target=run_health_server, daemon=True).start()
-    app = ApplicationBuilder().token(TELEGRAM_TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_cmd))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, reply))
-    logging.info("AlgerBot started...")
-   app.run_polling()
+threading.Thread(target=run_health_server, daemon=True).start()
+app = ApplicationBuilder().token(TELEGRAM_TOKEN).build()
+app.add_handler(CommandHandler("start", start))
+app.add_handler(CommandHandler("help", help_cmd))
+app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, reply))
+logging.info("AlgerBot started...")
+app.run_polling()
